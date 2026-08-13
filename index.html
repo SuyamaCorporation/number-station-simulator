@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ナンバーステーション シミュレーター</title>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-950 text-gray-100 min-h-screen" style="font-family: 'Courier New', monospace;">
+<div class="max-w-3xl mx-auto px-4 py-8">
+  <div class="text-center mb-8">
+    <div class="text-xs text-green-500 mb-1 tracking-widest">◈ CLASSIFIED TRANSMISSION ◈</div>
+    <h1 class="text-3xl font-bold text-green-400 mb-1">📡 ナンバーステーション</h1>
+    <p class="text-green-600 text-sm">NUMBER STATION SIMULATOR — SHORTWAVE RADIO EMULATOR</p>
+  </div>
+
+  <!-- ビジュアライザー -->
+  <div class="bg-black border border-green-800 rounded-xl mb-4 overflow-hidden">
+    <canvas id="spectrum" width="600" height="80" class="w-full" aria-label="スペクトルビジュアライザー"></canvas>
+  </div>
+
+  <!-- メッセージ表示 -->
+  <div class="bg-black border border-green-800 rounded-xl p-4 mb-4 min-h-24 relative">
+    <div class="text-xs text-green-600 mb-2">▶ INCOMING TRANSMISSION</div>
+    <div id="transmission" class="text-green-400 text-lg tracking-widest leading-relaxed font-mono break-all"></div>
+    <div id="cursor" class="inline-block w-2 h-5 bg-green-400 animate-pulse align-middle ml-1"></div>
+  </div>
+
+  <!-- コントロール -->
+  <div class="bg-gray-900 border border-green-900 rounded-xl p-5 mb-4">
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+      <div>
+        <label class="text-xs text-green-600 block mb-1">カスタムメッセージ（数字・英字のみ）</label>
+        <input id="custom_msg" type="text" placeholder="例: ALPHA 123 456 BRAVO" maxlength="80"
+          class="w-full bg-black border border-green-800 rounded-lg px-3 py-2 text-green-400 focus:outline-none focus:ring-2 focus:ring-green-600 font-mono"
+          aria-label="カスタムメッセージ入力">
+      </div>
+      <div>
+        <label class="text-xs text-green-600 block mb-1">送信速度</label>
+        <select id="speed" class="w-full bg-black border border-green-800 rounded-lg px-3 py-2 text-green-400 focus:outline-none focus:ring-2 focus:ring-green-600" aria-label="送信速度">
+          <option value="300">遅い (300ms)</option>
+          <option value="180" selected>標準 (180ms)</option>
+          <option value="80">速い (80ms)</option>
+        </select>
+      </div>
+    </div>
+    <div class="flex flex-wrap gap-3">
+      <button onclick="startStation()" id="btn_start"
+        class="bg-green-700 hover:bg-green-600 text-black font-bold px-6 py-2 rounded-lg transition"
+        aria-label="送信開始">▶ 送信開始</button>
+      <button onclick="stopStation()" id="btn_stop"
+        class="bg-red-900 hover:bg-red-800 text-red-200 font-bold px-6 py-2 rounded-lg transition hidden"
+        aria-label="停止">■ 停止</button>
+      <button onclick="useRandom()"
+        class="bg-gray-700 hover:bg-gray-600 text-gray-200 px-4 py-2 rounded-lg transition"
+        aria-label="ランダムメッセージ生成">🎲 ランダム</button>
+    </div>
+  </div>
+
+  <!-- 周波数表示 -->
+  <div class="flex justify-between items-center bg-black border border-green-900 rounded-xl px-5 py-3">
+    <div class="text-xs text-green-600">FREQ</div>
+    <div id="freq_display" class="text-2xl text-green-400 font-bold tracking-widest">--- . --- MHz</div>
+    <div id="signal_strength" class="text-xs text-green-600">SIGNAL: --</div>
+  </div>
+
+  <!-- 説明 -->
+  <div class="mt-6 bg-gray-900/50 border border-gray-800 rounded-xl p-4 text-xs text-gray-500">
+    <p class="mb-1 font-semibold text-gray-400">📖 ナンバーステーションとは？</p>
+    <p>冷戦時代に各国の諜報機関がスパイに向けて暗号メッセージを送るために使用した謎の短波ラジオ放送。不規則な数字の羅列が無感情な声で読み上げられることから「ナンバーステーション」と呼ばれた。有名な例：Lincolnshire Poacher（英国）、UVB-76（ロシア）など。</p>
+  </div>
+</div>
+
+<script>
+function escapeHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+let audioCtx = null;
+let transmitting = false;
+let transmitTimeout = null;
+let specInterval = null;
+let noiseSource = null;
+let gainNode = null;
+let analyser = null;
+
+function getAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  return audioCtx;
+}
+
+function startNoise() {
+  const ctx = getAudio();
+  const bufSize = ctx.sampleRate * 2;
+  const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < bufSize; i++) data[i] = Math.random() * 2 - 1;
+
+  noiseSource = ctx.createBufferSource();
+  noiseSource.buffer = buf;
+  noiseSource.loop = true;
+
+  // Bandpass for shortwave feel
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.value = 1200;
+  bp.Q.value = 0.8;
+
+  gainNode = ctx.createGain();
+  gainNode.gain.value = 0.08;
+
+  analyser = ctx.createAnalyser();
+  analyser.fftSize = 64;
+
+  noiseSource.connect(bp);
+  bp.connect(gainNode);
+  gainNode.connect(analyser);
+  analyser.connect(ctx.destination);
+  noiseSource.start();
+}
+
+function stopNoise() {
+  if (noiseSource) { try { noiseSource.stop(); } catch(e){} noiseSource = null; }
+}
+
+function beep(freq, duration) {
+  return new Promise(resolve => {
+    const ctx = getAudio();
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = freq;
+    g.gain.value = 0.15;
+    if (analyser) osc.connect(analyser);
+    else { osc.connect(g); g.connect(ctx.destination); }
+    osc.start();
+    setTimeout(() => { try { osc.stop(); } catch(e){} resolve(); }, duration);
+  });
+}
+
+function generateRandom() {
+  const groups = [];
+  const len = 4 + Math.floor(Math.random() * 5);
+  for (let i = 0; i < len; i++) {
+    let g = '';
+    for (let j = 0; j < 5; j++) g += Math.floor(Math.random() * 10);
+    groups.push(g);
+  }
+  return groups.join(' ');
+}
+
+function useRandom() {
+  document.getElementById('custom_msg').value = generateRandom();
+}
+
+function startStation() {
+  if (transmitting) return;
+  transmitting = true;
+  document.getElementById('btn_start').classList.add('hidden');
+  document.getElementById('btn_stop').classList.remove('hidden');
+
+  const raw = document.getElementById('custom_msg').value.trim() || generateRandom();
+  const msg = raw.toUpperCase().replace(/[^A-Z0-9 ]/g, '');
+
+  // random freq
+  const freq = (4 + Math.random() * 22).toFixed(3);
+  document.getElementById('freq_display').textContent = freq + ' MHz';
+  document.getElementById('signal_strength').textContent = 'SIGNAL: ' + (Math.floor(Math.random()*5)+3) + '/10';
+
+  startNoise();
+  startSpectrum();
+
+  const el = document.getElementById('transmission');
+  el.textContent = '';
+  let i = 0;
+  const speed = parseInt(document.getElementById('speed').value) || 180;
+
+  function transmitChar() {
+    if (!transmitting || i >= msg.length) {
+      if (transmitting) {
+        setTimeout(() => { el.textContent += '  ◈ END OF TRANSMISSION ◈'; }, 300);
+        setTimeout(stopStation, 1200);
+      }
+      return;
+    }
+    el.textContent += msg[i];
+    i++;
+    transmitTimeout = setTimeout(transmitChar, speed + Math.random() * 30);
+  }
+  transmitChar();
+}
+
+function stopStation() {
+  transmitting = false;
+  clearTimeout(transmitTimeout);
+  stopNoise();
+  clearInterval(specInterval);
+  document.getElementById('btn_start').classList.remove('hidden');
+  document.getElementById('btn_stop').classList.add('hidden');
+  document.getElementById('freq_display').textContent = '--- . --- MHz';
+  document.getElementById('signal_strength').textContent = 'SIGNAL: --';
+
+  const canvas = document.getElementById('spectrum');
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+}
+
+function startSpectrum() {
+  const canvas = document.getElementById('spectrum');
+  const ctx = canvas.getContext('2d');
+  clearInterval(specInterval);
+  specInterval = setInterval(() => {
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // Scrolling noise spectrum
+    const w = canvas.width, h = canvas.height;
+    const bars = 60;
+    for (let i = 0; i < bars; i++) {
+      const x = (i / bars) * w;
+      const bw = w / bars;
+      const amp = analyser ? getAnalyserBand(i, bars) : (Math.random() * 0.4 + 0.1);
+      const barH = amp * h * 0.85;
+      const green = Math.floor(100 + amp * 155);
+      ctx.fillStyle = `rgb(0,${green},0)`;
+      ctx.fillRect(x, h - barH, bw - 1, barH);
+    }
+  }, 50);
+}
+
+const _fakeData = new Uint8Array(64);
+function getAnalyserBand(i, total) {
+  if (!analyser) return Math.random() * 0.3;
+  analyser.getByteFrequencyData(_fakeData);
+  const idx = Math.floor((i / total) * _fakeData.length);
+  return _fakeData[idx] / 255;
+}
+
+// Init canvas
+const canvas = document.getElementById('spectrum');
+const sctx = canvas.getContext('2d');
+sctx.fillStyle = '#000';
+sctx.fillRect(0, 0, canvas.width, canvas.height);
+sctx.fillStyle = '#0a2a0a';
+for (let x = 0; x < canvas.width; x++) {
+  const h = Math.random() * 10 + 2;
+  sctx.fillRect(x, canvas.height - h, 1, h);
+}
+</script>
+</body>
+</html>
